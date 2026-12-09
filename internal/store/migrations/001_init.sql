@@ -59,8 +59,7 @@ CREATE TABLE IF NOT EXISTS assets (
 );
 
 CREATE TABLE IF NOT EXISTS posts (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT,
-  note_id      INTEGER NOT NULL UNIQUE,
+  note_id      INTEGER PRIMARY KEY NOT NULL,
   title        TEXT NOT NULL,
   content      TEXT NOT NULL,
   excerpt      TEXT,

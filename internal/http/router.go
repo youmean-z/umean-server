@@ -36,7 +36,7 @@ func NewRouter() *gin.Engine {
 		}
 
 		admin.POST("/posts/publish", AdminSession(), posts.Publish)
-		admin.POST("/posts/:id/unpublish", AdminSession(), posts.Unpublish)
+		admin.POST("/posts/:noteId/unpublish", AdminSession(), posts.Unpublish)
 	}
 
 	v1 := r.Group("/api/v1", APIKeyAuth())
@@ -52,7 +52,7 @@ func NewRouter() *gin.Engine {
 	blog := r.Group("/api/blog")
 	{
 		blog.GET("/posts", posts.ListPublic)
-		blog.GET("/posts/:id", posts.GetPublic)
+		blog.GET("/posts/:noteId", posts.GetPublic)
 	}
 
 	r.NoRoute(gin.WrapH(web.Handler()))
