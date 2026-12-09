@@ -1,0 +1,13 @@
+/data/*.db
+/data/*.db-*
+/data/assets/
+/bin/
+/dist/
+.env
+.env.*
+!.env.example
+web/node_modules/
+web/dist/
+*.exe
+*.test
+.DS_Store
