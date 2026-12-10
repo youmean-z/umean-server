@@ -1,6 +1,4 @@
-/data/*.db
-/data/*.db-*
-/data/assets/
+/data
 /bin/
 /dist/
 .env

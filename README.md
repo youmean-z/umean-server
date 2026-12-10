@@ -1,46 +1,55 @@
 # umean-server
 
-个人笔记同步服务（单用户）。Gin + SQLite，可编译为单二进制；内嵌 React 管理页（登录 + 创建 API Key）。
+个人笔记同步服务（单用户）。Gin + SQLite，可编译为单二进制；内嵌 React 管理页。
 
-## 目录
+## 快速用
 
-```text
-cmd/server/           入口
-internal/
-  config/             环境变量配置
-  http/               Gin 路由与 handler 骨架
-  web/dist/           嵌入的管理页构建产物
-  store/              SQLite 打开与迁移
-  auth|apikey|…       领域包（稍后实现）
-web/                  管理台源码（Vite + React）
-data/                 运行时数据库与资源（gitignore）
+```bash
+make build
+./bin/umean-server                 # 前台 HTTP :8080
+./bin/umean-server start           # 后台
+./bin/umean-server start --port 9000
+./bin/umean-server start --https   # 后台 HTTPS :8443（自签证书写入 data/certs）
+./bin/umean-server status
+./bin/umean-server stop
+./bin/umean-server restart
+```
+
+默认管理账号：`admin` / `change-me`（首次写入数据库 meta）。
+
+交叉编译 Linux：
+
+```bash
+make web
+GOOS=linux GOARCH=amd64 go build -o bin/umean-server-linux ./cmd/server
 ```
 
 ## 开发
 
-需要 Go ≥ 1.22、Node.js（构建管理页）。
-
-```bash
-# 仅起 API（使用占位 HTML）
-go run ./cmd/server
-
-# 构建管理页并打进二进制
-make build
-./bin/umean-server
-```
-
-管理页开发（Vite 代理到 :8080）：
-
 ```bash
 go run ./cmd/server
-cd web && npm install && npm run dev
+# 或
+go run ./cmd/server --port 8080
+
+cd web && npm install && npm run dev   # Vite 代理到 :8080
 ```
 
-## 认证设想
+## 目录
 
-- 浏览器：密码登录 → 管理会话 → 创建/吊销 API Key  
-- 桌面/手机同步：`Authorization: Bearer <api-key>`
+```text
+cmd/server/           入口（run/start/stop/restart/status）
+internal/             HTTP、auth、daemon、tlsutil、store…
+web/                  管理台源码
+data/                 运行时数据库、pid/log、证书（gitignore）
+```
+
+## 认证
+
+- 浏览器：用户名密码 → session cookie → 管理 API Key  
+- 客户端同步：`Authorization: Bearer <api-key>`
+
+有 nginx 做 HTTPS 时，后端保持 HTTP 即可，不必加 `--https`。
 
 ## 环境变量
 
-见 `.env.example`。
+见 `.env.example`。均为可选。

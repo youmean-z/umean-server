@@ -36,20 +36,29 @@ CREATE TABLE IF NOT EXISTS notes (
   child_order TEXT NOT NULL DEFAULT '[]',
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL,
-  version     INTEGER NOT NULL,
+  version     INTEGER NOT NULL CHECK (version >= 1),
   deleted_at  TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_notes_updated_at ON notes(updated_at);
 CREATE INDEX IF NOT EXISTS idx_notes_parent_id ON notes(parent_id);
+CREATE INDEX IF NOT EXISTS idx_notes_kind ON notes(kind);
+CREATE INDEX IF NOT EXISTS idx_notes_deleted_at ON notes(deleted_at);
 
+-- Append-only change log for incremental pull (cursor = seq).
+-- UNIQUE(note_id, version) blocks duplicate push / retry doubles.
 CREATE TABLE IF NOT EXISTS note_changes (
   seq        INTEGER PRIMARY KEY AUTOINCREMENT,
   note_id    INTEGER NOT NULL,
-  version    INTEGER NOT NULL,
+  version    INTEGER NOT NULL CHECK (version >= 1),
+  device_id  INTEGER CHECK (device_id IS NULL OR device_id BETWEEN 0 AND 255),
   payload    TEXT NOT NULL,
-  changed_at TEXT NOT NULL
+  changed_at TEXT NOT NULL,
+  UNIQUE (note_id, version)
 );
+
+-- note_id lookups use UNIQUE(note_id, version) leftmost prefix.
+CREATE INDEX IF NOT EXISTS idx_note_changes_device_id ON note_changes(device_id);
 
 CREATE TABLE IF NOT EXISTS assets (
   storage_key TEXT PRIMARY KEY NOT NULL,

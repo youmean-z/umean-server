@@ -1,13 +1,18 @@
 package httpapi
 
 import (
+	"database/sql"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/youmean/umean-server/internal/apikey"
+	"github.com/youmean/umean-server/internal/auth"
+	"github.com/youmean/umean-server/internal/config"
 	"github.com/youmean/umean-server/internal/web"
 )
 
-func NewRouter() *gin.Engine {
+func NewRouter(db *sql.DB, cfg config.Config) *gin.Engine {
+	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery(), gin.Logger())
 
@@ -15,38 +20,42 @@ func NewRouter() *gin.Engine {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 
-	auth := NewAuthHandler()
-	keys := NewAPIKeyHandler()
-	sync := NewSyncHandler()
+	sessions := auth.NewSession(cfg.SessionHMAC, cfg.HTTPS)
+	account := auth.NewAccount(db)
+	keys := apikey.NewStore(db)
+
+	authH := NewAuthHandler(sessions, account)
+	keysH := NewAPIKeyHandler(keys)
+	syncH := NewSyncHandler()
 	devices := NewDeviceHandler()
 	assets := NewAssetHandler()
 	posts := NewPostHandler()
 
 	admin := r.Group("/api/admin")
 	{
-		admin.POST("/login", auth.Login)
-		admin.POST("/logout", auth.Logout)
-		admin.GET("/me", AdminSession(), auth.Me)
+		admin.POST("/login", authH.Login)
+		admin.POST("/logout", authH.Logout)
+		admin.GET("/me", AdminSession(sessions), authH.Me)
+		admin.PUT("/account", AdminSession(sessions), authH.UpdateAccount)
 
-		keyGroup := admin.Group("/api-keys", AdminSession())
+		keyGroup := admin.Group("/api-keys", AdminSession(sessions))
 		{
-			keyGroup.GET("", keys.List)
-			keyGroup.POST("", keys.Create)
-			keyGroup.DELETE("/:id", keys.Revoke)
+			keyGroup.GET("", keysH.List)
+			keyGroup.POST("", keysH.Create)
+			keyGroup.DELETE("/:id", keysH.Revoke)
 		}
-
-		admin.POST("/posts/publish", AdminSession(), posts.Publish)
-		admin.POST("/posts/:noteId/unpublish", AdminSession(), posts.Unpublish)
 	}
 
-	v1 := r.Group("/api/v1", APIKeyAuth())
+	syncAPI := r.Group("/api/sync", APIKeyAuth(keys))
 	{
-		v1.POST("/sync/push", sync.Push)
-		v1.GET("/sync/pull", sync.Pull)
-		v1.POST("/devices/claim", devices.Claim)
-		v1.POST("/devices/retire", devices.Retire)
-		v1.POST("/assets", assets.Upload)
-		v1.GET("/assets/*key", assets.Download)
+		syncAPI.POST("/push", syncH.Push)
+		syncAPI.GET("/pull", syncH.Pull)
+		syncAPI.POST("/devices/claim", devices.Claim)
+		syncAPI.POST("/devices/retire", devices.Retire)
+		syncAPI.POST("/assets", assets.Upload)
+		syncAPI.GET("/assets/*key", assets.Download)
+		syncAPI.POST("/posts/publish", posts.Publish)
+		syncAPI.POST("/posts/:noteId/unpublish", posts.Unpublish)
 	}
 
 	blog := r.Group("/api/blog")

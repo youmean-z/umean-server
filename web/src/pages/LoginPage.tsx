@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 
-/** Admin password login — wires to POST /api/admin/login later. */
+/** Admin username + password login. */
 export function LoginPage() {
   const navigate = useNavigate();
+  const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -13,11 +14,12 @@ export function LoginPage() {
     try {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ username, password }),
       });
       if (!res.ok) {
-        setError('登录失败（接口尚未实现或密码错误）');
+        setError(res.status === 401 ? '用户名或密码错误' : '登录失败');
         return;
       }
       navigate('/keys');
@@ -31,6 +33,15 @@ export function LoginPage() {
       <h1>umean</h1>
       <p className="muted">管理控制台</p>
       <form className="stack" onSubmit={onSubmit}>
+        <label>
+          用户名
+          <input
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            autoComplete="username"
+            required
+          />
+        </label>
         <label>
           密码
           <input
