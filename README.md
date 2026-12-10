@@ -17,11 +17,11 @@ make build
 
 默认管理账号：`admin` / `change-me`（首次写入数据库 meta）。
 
-交叉编译 Linux：
+交叉编译 Linux（产物均名为 `umean-server`）：
 
 ```bash
-make web
-GOOS=linux GOARCH=amd64 go build -o bin/umean-server-linux ./cmd/server
+make build-linux          # → bin/linux-amd64/umean-server
+make build-linux-arm64    # → bin/linux-arm64/umean-server
 ```
 
 ## 开发
