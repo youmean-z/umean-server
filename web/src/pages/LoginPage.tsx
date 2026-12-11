@@ -30,8 +30,13 @@ export function LoginPage() {
 
   return (
     <main className="page">
-      <h1>umean</h1>
-      <p className="muted">管理控制台</p>
+      <div className="brand">
+        <img className="brand-logo" src="/umean.svg" alt="" width={72} height={72} />
+        <div>
+          <h1>umean</h1>
+          <p className="muted tight">管理控制台</p>
+        </div>
+      </div>
       <form className="stack" onSubmit={onSubmit}>
         <label>
           用户名

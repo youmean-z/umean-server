@@ -23,6 +23,40 @@ body {
   max-width: 52rem;
 }
 
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  margin-bottom: 1.5rem;
+}
+
+.brand-compact {
+  margin-bottom: 0;
+}
+
+.brand-logo {
+  display: block;
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  flex-shrink: 0;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.brand:not(.brand-compact) .brand-logo {
+  width: 72px;
+  height: 72px;
+  border-radius: 18px;
+}
+
+.brand h1 {
+  margin: 0;
+}
+
+.brand .muted {
+  margin: 0.15rem 0 0;
+}
+
 h1 {
   margin: 0 0 0.25rem;
   font-size: 1.75rem;

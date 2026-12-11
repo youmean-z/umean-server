@@ -198,9 +198,12 @@ export function KeysPage() {
   return (
     <main className="page page-wide">
       <header className="row">
-        <div>
-          <h1>管理台</h1>
-          <p className="muted">当前用户：{username || '…'}</p>
+        <div className="brand brand-compact">
+          <img className="brand-logo" src="/umean.svg" alt="" width={56} height={56} />
+          <div>
+            <h1>管理台</h1>
+            <p className="muted tight">当前用户：{username || '…'}</p>
+          </div>
         </div>
         <div className="toolbar">
           <button type="button" className="ghost" onClick={openAccount}>
