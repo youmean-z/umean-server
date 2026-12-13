@@ -62,9 +62,26 @@ CREATE INDEX IF NOT EXISTS idx_note_changes_device_id ON note_changes(device_id)
 
 CREATE TABLE IF NOT EXISTS assets (
   storage_key TEXT PRIMARY KEY NOT NULL,
+  note_id     INTEGER NOT NULL,
   mime        TEXT NOT NULL,
   size        INTEGER NOT NULL,
-  created_at  TEXT NOT NULL
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  version     INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  deleted_at  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_assets_note_id ON assets(note_id);
+CREATE INDEX IF NOT EXISTS idx_assets_deleted_at ON assets(deleted_at);
+
+-- Append-only change log for incremental asset pull (cursor = seq).
+CREATE TABLE IF NOT EXISTS asset_changes (
+  seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+  storage_key  TEXT NOT NULL,
+  version      INTEGER NOT NULL CHECK (version >= 1),
+  payload      TEXT NOT NULL,
+  changed_at   TEXT NOT NULL,
+  UNIQUE (storage_key, version)
 );
 
 CREATE TABLE IF NOT EXISTS posts (
