@@ -10,6 +10,25 @@ import (
 	"github.com/youmean/umean-server/internal/auth"
 )
 
+const corsAllowHeaders = "Authorization, Content-Type, X-Storage-Key, X-Note-Id, X-Version, X-Base-Version, X-Mime, X-Created-At, X-Updated-At, X-Deleted-At"
+
+// CORS lets the desktop dev page (localhost) call the sync API over HTTP.
+// Preflight returns before API key checks. Bearer tokens are not cookies, so any origin is allowed.
+func CORS() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		h := c.Writer.Header()
+		h.Set("Access-Control-Allow-Origin", "*")
+		h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		h.Set("Access-Control-Allow-Headers", corsAllowHeaders)
+		h.Set("Access-Control-Max-Age", "86400")
+		if c.Request.Method == http.MethodOptions {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+		c.Next()
+	}
+}
+
 // APIKeyAuth validates Authorization: Bearer <api-key> for sync/device/asset routes.
 func APIKeyAuth(keys *apikey.Store) gin.HandlerFunc {
 	return func(c *gin.Context) {

@@ -27,7 +27,7 @@ func newTestRouter(t *testing.T, user, pass string) http.Handler {
 	if err := auth.NewAccount(db).EnsureDefaults(user, pass); err != nil {
 		t.Fatal(err)
 	}
-	return NewRouter(db, config.Config{SessionHMAC: "session-secret"})
+	return NewRouter(db, config.Config{SessionHMAC: "session-secret", AssetsDir: filepath.Join(dir, "assets")})
 }
 
 func TestLoginAndAPIKeys(t *testing.T) {
@@ -104,7 +104,7 @@ func TestLoginAndAPIKeys(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "/api/sync/pull", nil)
 	req.Header.Set("Authorization", "Bearer "+created.Key)
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusNotImplemented {
+	if w.Code != http.StatusOK {
 		t.Fatalf("sync pull with key: %d %s", w.Code, w.Body.String())
 	}
 

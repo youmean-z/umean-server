@@ -6,15 +6,18 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/youmean/umean-server/internal/apikey"
+	"github.com/youmean/umean-server/internal/asset"
 	"github.com/youmean/umean-server/internal/auth"
 	"github.com/youmean/umean-server/internal/config"
+	"github.com/youmean/umean-server/internal/device"
+	syncpkg "github.com/youmean/umean-server/internal/sync"
 	"github.com/youmean/umean-server/internal/web"
 )
 
 func NewRouter(db *sql.DB, cfg config.Config) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
-	r.Use(gin.Recovery(), gin.Logger())
+	r.Use(gin.Recovery(), gin.Logger(), CORS())
 
 	r.GET("/api/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -26,9 +29,10 @@ func NewRouter(db *sql.DB, cfg config.Config) *gin.Engine {
 
 	authH := NewAuthHandler(sessions, account)
 	keysH := NewAPIKeyHandler(keys)
-	syncH := NewSyncHandler()
-	devices := NewDeviceHandler()
-	assets := NewAssetHandler()
+	blobs := asset.NewStore(db, cfg.AssetsDir)
+	syncH := NewSyncHandler(syncpkg.NewService(db), blobs)
+	devices := NewDeviceHandler(device.NewStore(db))
+	assets := NewAssetHandler(blobs)
 	posts := NewPostHandler()
 
 	admin := r.Group("/api/admin")
