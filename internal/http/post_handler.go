@@ -1,27 +1,111 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/youmean/umean-server/internal/post"
 )
 
-type PostHandler struct{}
+type PostHandler struct {
+	store *post.Store
+}
 
-func NewPostHandler() *PostHandler { return &PostHandler{} }
+func NewPostHandler(store *post.Store) *PostHandler {
+	return &PostHandler{store: store}
+}
 
 func (h *PostHandler) Publish(c *gin.Context) {
-	c.JSON(http.StatusNotImplemented, gin.H{"error": "todo: publish post"})
+	var body struct {
+		NoteID     int64  `json:"noteId"`
+		BookID     int64  `json:"bookId"`
+		CategoryID *int64 `json:"categoryId"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid json"})
+		return
+	}
+	result, err := h.store.Publish(body.NoteID, body.BookID, body.CategoryID, time.Now())
+	if err != nil {
+		writePostErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 func (h *PostHandler) Unpublish(c *gin.Context) {
-	c.JSON(http.StatusNotImplemented, gin.H{"error": "todo: unpublish post"})
+	noteID, err := strconv.ParseInt(c.Param("noteId"), 10, 64)
+	if err != nil || noteID < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	if err := h.store.Unpublish(noteID); err != nil {
+		writePostErr(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 func (h *PostHandler) ListPublic(c *gin.Context) {
-	c.JSON(http.StatusNotImplemented, gin.H{"error": "todo: list public posts"})
+	var categoryID int64
+	if raw := strings.TrimSpace(c.Query("categoryId")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id < 1 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
+			return
+		}
+		categoryID = id
+	}
+	list, err := h.store.List(categoryID)
+	if err != nil {
+		writePostErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"posts": list})
 }
 
 func (h *PostHandler) GetPublic(c *gin.Context) {
-	c.JSON(http.StatusNotImplemented, gin.H{"error": "todo: get public post"})
+	noteID, err := strconv.ParseInt(c.Param("noteId"), 10, 64)
+	if err != nil || noteID < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	detail, err := h.store.Get(noteID)
+	if err != nil {
+		writePostErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, detail)
+}
+
+func (h *PostHandler) Media(c *gin.Context) {
+	key := strings.TrimPrefix(c.Param("key"), "/")
+	path, err := h.store.MediaPath(key)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		return
+	}
+	c.Header("Cache-Control", "public, max-age=31536000, immutable")
+	c.File(path)
+}
+
+func writePostErr(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, post.ErrCategoryRequired):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "category_required"})
+	case errors.Is(err, post.ErrCategoryMismatch):
+		c.JSON(http.StatusConflict, gin.H{"error": "category_mismatch"})
+	case errors.Is(err, post.ErrAssetMissing):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "asset_missing"})
+	case errors.Is(err, post.ErrBadRequest):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
+	case errors.Is(err, post.ErrNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "post request failed"})
+	}
 }

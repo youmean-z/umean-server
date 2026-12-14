@@ -27,7 +27,11 @@ func newTestRouter(t *testing.T, user, pass string) http.Handler {
 	if err := auth.NewAccount(db).EnsureDefaults(user, pass); err != nil {
 		t.Fatal(err)
 	}
-	return NewRouter(db, config.Config{SessionHMAC: "session-secret", AssetsDir: filepath.Join(dir, "assets")})
+	return NewRouter(db, config.Config{
+		SessionHMAC: "session-secret",
+		DataDir:     dir,
+		AssetsDir:   filepath.Join(dir, "assets"),
+	})
 }
 
 func TestLoginAndAPIKeys(t *testing.T) {

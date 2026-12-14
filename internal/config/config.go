@@ -19,6 +19,7 @@ type Config struct {
 	DataDir       string
 	DBPath        string
 	AssetsDir     string
+	PublicDir     string
 	CertsDir      string
 	TLSCertFile   string // optional override; empty → data/certs/cert.pem
 	TLSKeyFile    string
@@ -36,6 +37,7 @@ func Load() Config {
 		DataDir:       dataDir,
 		DBPath:        env("UMEAN_DB_PATH", dataDir+"/umean.db"),
 		AssetsDir:     env("UMEAN_ASSETS_DIR", dataDir+"/assets"),
+		PublicDir:     env("UMEAN_PUBLIC_DIR", dataDir+"/public"),
 		CertsDir:      certsDir,
 		TLSCertFile:   os.Getenv("UMEAN_TLS_CERT"),
 		TLSKeyFile:    os.Getenv("UMEAN_TLS_KEY"),

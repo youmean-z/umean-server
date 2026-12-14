@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { AdminNav } from '../components/AdminNav';
 import { Modal } from '../components/Modal';
 
 type APIKeyRow = {
@@ -214,6 +215,7 @@ export function KeysPage() {
           </button>
         </div>
       </header>
+      <AdminNav current="keys" />
 
       <section className="section">
         <div className="row section-head">

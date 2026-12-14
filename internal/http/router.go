@@ -3,13 +3,16 @@ package httpapi
 import (
 	"database/sql"
 	"net/http"
+	"path/filepath"
 
 	"github.com/gin-gonic/gin"
 	"github.com/youmean/umean-server/internal/apikey"
 	"github.com/youmean/umean-server/internal/asset"
 	"github.com/youmean/umean-server/internal/auth"
+	blogpkg "github.com/youmean/umean-server/internal/blog"
 	"github.com/youmean/umean-server/internal/config"
 	"github.com/youmean/umean-server/internal/device"
+	postpkg "github.com/youmean/umean-server/internal/post"
 	syncpkg "github.com/youmean/umean-server/internal/sync"
 	"github.com/youmean/umean-server/internal/web"
 )
@@ -33,7 +36,20 @@ func NewRouter(db *sql.DB, cfg config.Config) *gin.Engine {
 	syncH := NewSyncHandler(syncpkg.NewService(db), blobs)
 	devices := NewDeviceHandler(device.NewStore(db))
 	assets := NewAssetHandler(blobs)
-	posts := NewPostHandler()
+	publicDir := cfg.PublicDir
+	if publicDir == "" {
+		base := cfg.DataDir
+		if base == "" {
+			base = "data"
+		}
+		publicDir = filepath.Join(base, "public")
+	}
+	posts := NewPostHandler(postpkg.NewStore(db, blobs, publicDir))
+	blogDir := "data/blog"
+	if cfg.DataDir != "" {
+		blogDir = filepath.Join(cfg.DataDir, "blog")
+	}
+	blogH := NewBlogHandler(blogpkg.NewStore(db, blogDir))
 
 	admin := r.Group("/api/admin")
 	{
@@ -47,6 +63,21 @@ func NewRouter(db *sql.DB, cfg config.Config) *gin.Engine {
 			keyGroup.GET("", keysH.List)
 			keyGroup.POST("", keysH.Create)
 			keyGroup.DELETE("/:id", keysH.Revoke)
+		}
+
+		blogAdmin := admin.Group("/blog", AdminSession(sessions))
+		{
+			blogAdmin.GET("/site", blogH.GetAdmin)
+			blogAdmin.PUT("/site", blogH.PutAdmin)
+			blogAdmin.POST("/logo", blogH.UploadLogo)
+			blogAdmin.DELETE("/logo", blogH.DeleteLogo)
+			blogAdmin.POST("/favicon", blogH.UploadFavicon)
+			blogAdmin.DELETE("/favicon", blogH.DeleteFavicon)
+			blogAdmin.GET("/categories", blogH.ListCategories)
+			blogAdmin.POST("/categories", blogH.CreateCategory)
+			blogAdmin.PUT("/categories/order", blogH.ReorderCategories)
+			blogAdmin.PATCH("/categories/:id", blogH.RenameCategory)
+			blogAdmin.DELETE("/categories/:id", blogH.DeleteCategory)
 		}
 	}
 
@@ -64,9 +95,14 @@ func NewRouter(db *sql.DB, cfg config.Config) *gin.Engine {
 
 	blog := r.Group("/api/blog")
 	{
+		blog.GET("/site", blogH.GetPublic)
+		blog.GET("/logo", blogH.GetLogo)
+		blog.GET("/favicon", blogH.GetFavicon)
 		blog.GET("/posts", posts.ListPublic)
 		blog.GET("/posts/:noteId", posts.GetPublic)
 	}
+
+	r.GET("/media/*key", posts.Media)
 
 	r.NoRoute(gin.WrapH(web.Handler()))
 	return r

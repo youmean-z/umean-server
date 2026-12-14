@@ -118,6 +118,9 @@ func runServer(cfg config.Config) error {
 	if err := os.MkdirAll(cfg.AssetsDir, 0o755); err != nil {
 		return fmt.Errorf("create assets dir: %w", err)
 	}
+	if err := os.MkdirAll(cfg.PublicDir, 0o755); err != nil {
+		return fmt.Errorf("create public dir: %w", err)
+	}
 
 	db, err := store.Open(cfg.DBPath)
 	if err != nil {
