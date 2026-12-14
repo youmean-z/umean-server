@@ -194,6 +194,127 @@ func TestPublishArticleSnapshot(t *testing.T) {
 	}
 }
 
+func TestListBookPostsAndCategories(t *testing.T) {
+	handler := newTestRouter(t, "admin", "s3cret")
+	key := issueKey(t, handler)
+	cookies := loginAdmin(t, handler)
+	categoryID := createCategory(t, handler, cookies, "随笔")
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/sync/blog/categories", nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth categories: %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, authed(http.MethodGet, "/api/sync/posts?bookId=10", key, ""))
+	if w.Code != http.StatusOK {
+		t.Fatalf("empty book: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, authed(http.MethodGet, "/api/sync/posts?bookId=nope", key, ""))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("bad book: %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/sync/posts?bookId=10", nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth book posts: %d", w.Code)
+	}
+
+	const bookID = int64(10)
+	const noteID = int64(20)
+	parent := bookID
+	pushNotes(t, handler, key,
+		noteItem(bookID, "book", nil, "书", docParagraph("目录"), []int64{noteID}, 1, nil),
+		noteItem(noteID, "note", &parent, "一篇", docParagraph("正文"), nil, 1, nil),
+	)
+	status, body := publish(t, handler, key, map[string]any{
+		"noteId": noteID, "bookId": bookID, "categoryId": categoryID,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("publish: %d %s", status, body)
+	}
+
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, authed(http.MethodGet, "/api/sync/blog/categories", key, ""))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "随笔") {
+		t.Fatalf("categories: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, authed(http.MethodGet, "/api/sync/posts?bookId=10", key, ""))
+	if w.Code != http.StatusOK {
+		t.Fatalf("book posts: %d %s", w.Code, w.Body.String())
+	}
+	var listed struct {
+		Posts []struct {
+			NoteID    int64  `json:"noteId"`
+			UpdatedAt string `json:"updatedAt"`
+			Title     string `json:"title"`
+		} `json:"posts"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Posts) != 1 || listed.Posts[0].NoteID != noteID || listed.Posts[0].UpdatedAt == "" || listed.Posts[0].Title != "" {
+		t.Fatalf("book posts body: %s", w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, authed(http.MethodGet, "/api/sync/posts?bookId=11", key, ""))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"posts":[]`) {
+		t.Fatalf("other book: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestPublishCopiesTags(t *testing.T) {
+	handler := newTestRouter(t, "admin", "s3cret")
+	key := issueKey(t, handler)
+	cookies := loginAdmin(t, handler)
+	categoryID := createCategory(t, handler, cookies, "随笔")
+
+	const (
+		bookID = int64(12)
+		noteID = int64(21)
+	)
+	parent := bookID
+	item := noteItem(noteID, "note", &parent, "带标签", docParagraph("正文"), nil, 1, nil)
+	item.Note.Tags = []string{" Go ", "Go", "", "go"}
+	pushNotes(t, handler, key,
+		noteItem(bookID, "book", nil, "书", docParagraph("目录"), []int64{noteID}, 1, nil),
+		item,
+	)
+	status, body := publish(t, handler, key, map[string]any{
+		"noteId": noteID, "bookId": bookID, "categoryId": categoryID,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("publish: %d %s", status, body)
+	}
+	detail := publicDetail(t, handler, noteID)
+	if len(detail.Tags) != 2 || detail.Tags[0] != "Go" || detail.Tags[1] != "go" {
+		t.Fatalf("tags: %#v", detail.Tags)
+	}
+	listed := publicList(t, handler, "")
+	if len(listed) != 1 || len(listed[0].Tags) != 2 || listed[0].Tags[0] != "Go" {
+		t.Fatalf("list tags: %#v", listed)
+	}
+
+	base := int64(1)
+	again := noteItem(noteID, "note", &parent, "带标签", docParagraph("正文"), nil, 2, &base)
+	again.Note.Tags = []string{"随笔"}
+	pushNotes(t, handler, key, again)
+	status, body = publish(t, handler, key, map[string]any{"noteId": noteID, "bookId": bookID})
+	if status != http.StatusOK {
+		t.Fatalf("republish: %d %s", status, body)
+	}
+	detail = publicDetail(t, handler, noteID)
+	if len(detail.Tags) != 1 || detail.Tags[0] != "随笔" {
+		t.Fatalf("replaced tags: %#v", detail.Tags)
+	}
+	unpublish(t, handler, key, noteID)
+	if code := publicStatus(t, handler, "/api/blog/posts/"+strconv.FormatInt(noteID, 10)); code != http.StatusNotFound {
+		t.Fatalf("unpublished: %d", code)
+	}
+}
+
 func TestPublishSharedAssetKeepsFileUntilLastArticle(t *testing.T) {
 	handler := newTestRouter(t, "admin", "s3cret")
 	key := issueKey(t, handler)
@@ -406,10 +527,11 @@ func publicStatus(t *testing.T, handler http.Handler, path string) int {
 }
 
 type publicPost struct {
-	NoteID       int64  `json:"noteId"`
-	CategoryName string `json:"categoryName"`
-	Title        string `json:"title"`
-	Excerpt      string `json:"excerpt"`
+	NoteID       int64    `json:"noteId"`
+	CategoryName string   `json:"categoryName"`
+	Title        string   `json:"title"`
+	Excerpt      string   `json:"excerpt"`
+	Tags         []string `json:"tags"`
 }
 
 type publicDetailBody struct {

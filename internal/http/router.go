@@ -89,6 +89,8 @@ func NewRouter(db *sql.DB, cfg config.Config) *gin.Engine {
 		syncAPI.POST("/devices/retire", devices.Retire)
 		syncAPI.POST("/assets", assets.Upload)
 		syncAPI.GET("/assets/*key", assets.Download)
+		syncAPI.GET("/blog/categories", blogH.ListCategories)
+		syncAPI.GET("/posts", posts.ListBook)
 		syncAPI.POST("/posts/publish", posts.Publish)
 		syncAPI.POST("/posts/:noteId/unpublish", posts.Unpublish)
 	}

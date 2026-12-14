@@ -50,6 +50,21 @@ func (h *PostHandler) Unpublish(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+func (h *PostHandler) ListBook(c *gin.Context) {
+	raw := strings.TrimSpace(c.Query("bookId"))
+	bookID, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || bookID < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
+		return
+	}
+	list, err := h.store.ListBook(bookID)
+	if err != nil {
+		writePostErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"posts": list})
+}
+
 func (h *PostHandler) ListPublic(c *gin.Context) {
 	var categoryID int64
 	if raw := strings.TrimSpace(c.Query("categoryId")); raw != "" {
