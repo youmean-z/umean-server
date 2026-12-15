@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/youmean/umean-server/internal/asset"
+	"github.com/youmean-z/umean-server/internal/asset"
 )
 
 const (

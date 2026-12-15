@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/youmean/umean-server/internal/blog"
+	"github.com/youmean-z/umean-server/internal/blog"
 )
 
 type BlogHandler struct {

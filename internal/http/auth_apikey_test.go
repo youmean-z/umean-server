@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/youmean/umean-server/internal/auth"
-	"github.com/youmean/umean-server/internal/config"
-	"github.com/youmean/umean-server/internal/store"
+	"github.com/youmean-z/umean-server/internal/auth"
+	"github.com/youmean-z/umean-server/internal/config"
+	"github.com/youmean-z/umean-server/internal/store"
 )
 
 func newTestRouter(t *testing.T, user, pass string) http.Handler {

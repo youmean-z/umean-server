@@ -1,0 +1,69 @@
+main:
+  push:
+    - name: test
+      docker:
+        image: golang:1.27.5
+      stages:
+        - name: test
+          script: GOPROXY=https://goproxy.cn,direct go test ./...
+
+    - name: web
+      docker:
+        image: node:22
+      stages:
+        - name: install
+          script: cd web && npm ci
+        - name: build
+          script: cd web && npm run build
+
+    # 密钥：https://cnb.cool/youmean/share/git-secrets 内 Web 编辑 git-sync.yml
+    # 文件内容示例：
+    #
+    # allow_slugs:
+    #   - youmean/share/umean/umean
+    #   - youmean/share/umean/umean-note
+    #   - youmean/share/umean/umean-server
+    # allow_branches:
+    #   - main
+    # GITHUB_USERNAME: youmean-z
+    # GITHUB_TOKEN: ghp_xxx
+    # GITEE_USERNAME: youmean-z
+    # GITEE_TOKEN: xxx
+    - name: sync
+      imports:
+        - https://cnb.cool/youmean/share/git-secrets/-/blob/main/git-sync.yml
+      stages:
+        - name: sync to github
+          image: tencentcom/git-sync
+          settings:
+            target_url: https://github.com/youmean-z/umean-server.git
+            auth_type: https
+            username: ${GITHUB_USERNAME}
+            password: ${GITHUB_TOKEN}
+            branch: main
+            push_tags: true
+        - name: sync to gitee
+          image: tencentcom/git-sync
+          settings:
+            target_url: https://gitee.com/youmean-z/umean-server.git
+            auth_type: https
+            username: ${GITEE_USERNAME}
+            password: ${GITEE_TOKEN}
+            branch: main
+            push_tags: true
+
+  pull_request:
+    - name: test
+      docker:
+        image: golang:1.27.5
+      stages:
+        - name: test
+          script: GOPROXY=https://goproxy.cn,direct go test ./...
+    - name: web
+      docker:
+        image: node:22
+      stages:
+        - name: install
+          script: cd web && npm ci
+        - name: build
+          script: cd web && npm run build

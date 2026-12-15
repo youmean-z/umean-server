@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/youmean/umean-server/internal/store"
+	"github.com/youmean-z/umean-server/internal/store"
 )
 
 func TestCreateListRevokeLookup(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/youmean/umean-server/internal/store"
+	"github.com/youmean-z/umean-server/internal/store"
 )
 
 func TestAccountDefaultsAndUpdate(t *testing.T) {

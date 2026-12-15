@@ -1,4 +1,4 @@
-module github.com/youmean/umean-server
+module github.com/youmean-z/umean-server
 
 go 1.27.5
 

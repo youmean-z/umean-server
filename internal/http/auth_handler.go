@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/youmean/umean-server/internal/auth"
+	"github.com/youmean-z/umean-server/internal/auth"
 )
 
 type AuthHandler struct {

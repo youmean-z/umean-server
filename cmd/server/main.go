@@ -12,14 +12,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/youmean/umean-server/internal/asset"
-	"github.com/youmean/umean-server/internal/auth"
-	"github.com/youmean/umean-server/internal/config"
-	"github.com/youmean/umean-server/internal/daemon"
-	httpapi "github.com/youmean/umean-server/internal/http"
-	"github.com/youmean/umean-server/internal/post"
-	"github.com/youmean/umean-server/internal/store"
-	"github.com/youmean/umean-server/internal/tlsutil"
+	"github.com/youmean-z/umean-server/internal/asset"
+	"github.com/youmean-z/umean-server/internal/auth"
+	"github.com/youmean-z/umean-server/internal/config"
+	"github.com/youmean-z/umean-server/internal/daemon"
+	httpapi "github.com/youmean-z/umean-server/internal/http"
+	"github.com/youmean-z/umean-server/internal/post"
+	"github.com/youmean-z/umean-server/internal/store"
+	"github.com/youmean-z/umean-server/internal/tlsutil"
 )
 
 func main() {

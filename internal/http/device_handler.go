@@ -6,7 +6,7 @@ import (
 	"unicode"
 
 	"github.com/gin-gonic/gin"
-	"github.com/youmean/umean-server/internal/device"
+	"github.com/youmean-z/umean-server/internal/device"
 )
 
 type DeviceHandler struct {

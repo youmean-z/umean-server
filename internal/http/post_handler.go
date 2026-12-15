@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/youmean/umean-server/internal/post"
+	"github.com/youmean-z/umean-server/internal/post"
 )
 
 type PostHandler struct {

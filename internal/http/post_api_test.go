@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/youmean/umean-server/internal/asset"
-	postpkg "github.com/youmean/umean-server/internal/post"
-	syncpkg "github.com/youmean/umean-server/internal/sync"
+	"github.com/youmean-z/umean-server/internal/asset"
+	postpkg "github.com/youmean-z/umean-server/internal/post"
+	syncpkg "github.com/youmean-z/umean-server/internal/sync"
 )
 
 func TestPublishArticleSnapshot(t *testing.T) {

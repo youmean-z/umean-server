@@ -6,15 +6,15 @@ import (
 	"path/filepath"
 
 	"github.com/gin-gonic/gin"
-	"github.com/youmean/umean-server/internal/apikey"
-	"github.com/youmean/umean-server/internal/asset"
-	"github.com/youmean/umean-server/internal/auth"
-	blogpkg "github.com/youmean/umean-server/internal/blog"
-	"github.com/youmean/umean-server/internal/config"
-	"github.com/youmean/umean-server/internal/device"
-	postpkg "github.com/youmean/umean-server/internal/post"
-	syncpkg "github.com/youmean/umean-server/internal/sync"
-	"github.com/youmean/umean-server/internal/web"
+	"github.com/youmean-z/umean-server/internal/apikey"
+	"github.com/youmean-z/umean-server/internal/asset"
+	"github.com/youmean-z/umean-server/internal/auth"
+	blogpkg "github.com/youmean-z/umean-server/internal/blog"
+	"github.com/youmean-z/umean-server/internal/config"
+	"github.com/youmean-z/umean-server/internal/device"
+	postpkg "github.com/youmean-z/umean-server/internal/post"
+	syncpkg "github.com/youmean-z/umean-server/internal/sync"
+	"github.com/youmean-z/umean-server/internal/web"
 )
 
 func NewRouter(db *sql.DB, cfg config.Config) *gin.Engine {

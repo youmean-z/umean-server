@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/youmean/umean-server/internal/apikey"
+	"github.com/youmean-z/umean-server/internal/apikey"
 )
 
 type APIKeyHandler struct {

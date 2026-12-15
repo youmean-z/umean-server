@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/youmean/umean-server/internal/asset"
-	"github.com/youmean/umean-server/internal/post"
-	"github.com/youmean/umean-server/internal/sync"
+	"github.com/youmean-z/umean-server/internal/asset"
+	"github.com/youmean-z/umean-server/internal/post"
+	"github.com/youmean-z/umean-server/internal/sync"
 )
 
 type SyncHandler struct {

@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/youmean/umean-server/internal/apikey"
-	"github.com/youmean/umean-server/internal/auth"
+	"github.com/youmean-z/umean-server/internal/apikey"
+	"github.com/youmean-z/umean-server/internal/auth"
 )
 
 const corsAllowHeaders = "Authorization, Content-Type, X-Storage-Key, X-Note-Id, X-Version, X-Base-Version, X-Mime, X-Created-At, X-Updated-At, X-Deleted-At"
