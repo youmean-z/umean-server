@@ -12,10 +12,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/youmean/umean-server/internal/asset"
 	"github.com/youmean/umean-server/internal/auth"
 	"github.com/youmean/umean-server/internal/config"
 	"github.com/youmean/umean-server/internal/daemon"
 	httpapi "github.com/youmean/umean-server/internal/http"
+	"github.com/youmean/umean-server/internal/post"
 	"github.com/youmean/umean-server/internal/store"
 	"github.com/youmean/umean-server/internal/tlsutil"
 )
@@ -130,6 +132,9 @@ func runServer(cfg config.Config) error {
 
 	if err := store.Migrate(db); err != nil {
 		return fmt.Errorf("migrate: %w", err)
+	}
+	if err := post.NewStore(db, asset.NewStore(db, cfg.AssetsDir), cfg.PublicDir).BackfillArticleOrder(); err != nil {
+		return fmt.Errorf("backfill article order: %w", err)
 	}
 
 	if err := auth.NewAccount(db).EnsureDefaults(cfg.AdminUsername, cfg.AdminPass); err != nil {

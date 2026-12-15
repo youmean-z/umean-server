@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,12 @@ import (
 
 func newTestRouter(t *testing.T, user, pass string) http.Handler {
 	t.Helper()
+	handler, _ := newTestRouterDB(t, user, pass)
+	return handler
+}
+
+func newTestRouterDB(t *testing.T, user, pass string) (http.Handler, *sql.DB) {
+	t.Helper()
 	dir := t.TempDir()
 	db, err := store.Open(filepath.Join(dir, "t.db"))
 	if err != nil {
@@ -27,11 +34,12 @@ func newTestRouter(t *testing.T, user, pass string) http.Handler {
 	if err := auth.NewAccount(db).EnsureDefaults(user, pass); err != nil {
 		t.Fatal(err)
 	}
-	return NewRouter(db, config.Config{
+	handler := NewRouter(db, config.Config{
 		SessionHMAC: "session-secret",
 		DataDir:     dir,
 		AssetsDir:   filepath.Join(dir, "assets"),
 	})
+	return handler, db
 }
 
 func TestLoginAndAPIKeys(t *testing.T) {

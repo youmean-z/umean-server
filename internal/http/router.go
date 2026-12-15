@@ -33,7 +33,6 @@ func NewRouter(db *sql.DB, cfg config.Config) *gin.Engine {
 	authH := NewAuthHandler(sessions, account)
 	keysH := NewAPIKeyHandler(keys)
 	blobs := asset.NewStore(db, cfg.AssetsDir)
-	syncH := NewSyncHandler(syncpkg.NewService(db), blobs)
 	devices := NewDeviceHandler(device.NewStore(db))
 	assets := NewAssetHandler(blobs)
 	publicDir := cfg.PublicDir
@@ -44,7 +43,9 @@ func NewRouter(db *sql.DB, cfg config.Config) *gin.Engine {
 		}
 		publicDir = filepath.Join(base, "public")
 	}
-	posts := NewPostHandler(postpkg.NewStore(db, blobs, publicDir))
+	postStore := postpkg.NewStore(db, blobs, publicDir)
+	syncH := NewSyncHandler(syncpkg.NewService(db), blobs, postStore)
+	posts := NewPostHandler(postStore)
 	blogDir := "data/blog"
 	if cfg.DataDir != "" {
 		blogDir = filepath.Join(cfg.DataDir, "blog")

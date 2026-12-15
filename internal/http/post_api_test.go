@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/youmean/umean-server/internal/asset"
+	postpkg "github.com/youmean/umean-server/internal/post"
 	syncpkg "github.com/youmean/umean-server/internal/sync"
 )
 
@@ -169,6 +171,9 @@ func TestPublishArticleSnapshot(t *testing.T) {
 	unpublish(t, handler, key, laterID)
 	if got := publicList(t, handler, ""); len(got) != 1 || got[0].NoteID != firstID {
 		t.Fatalf("after one unpublish: %#v", got)
+	}
+	if got := siblingNoteIDs(publicDetail(t, handler, firstID)); !sameIDs(got, []int64{firstID}) {
+		t.Fatalf("unpublish drops sibling: %v", got)
 	}
 	if got := mediaBody(t, handler, image); got != "pixels" {
 		t.Fatalf("image still published: %q", got)
@@ -544,20 +549,30 @@ type publicDetailBody struct {
 	} `json:"siblings"`
 }
 
+type publicListBody struct {
+	Posts    []publicPost `json:"posts"`
+	Page     int          `json:"page"`
+	PageSize int          `json:"pageSize"`
+	Total    int          `json:"total"`
+}
+
 func publicList(t *testing.T, handler http.Handler, query string) []publicPost {
+	t.Helper()
+	return publicListPage(t, handler, query).Posts
+}
+
+func publicListPage(t *testing.T, handler http.Handler, query string) publicListBody {
 	t.Helper()
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/blog/posts"+query, nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("list: %d %s", w.Code, w.Body.String())
 	}
-	var body struct {
-		Posts []publicPost `json:"posts"`
-	}
+	var body publicListBody
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	return body.Posts
+	return body
 }
 
 func publicDetail(t *testing.T, handler http.Handler, noteID int64) publicDetailBody {
@@ -572,4 +587,196 @@ func publicDetail(t *testing.T, handler http.Handler, noteID int64) publicDetail
 		t.Fatal(err)
 	}
 	return detail
+}
+
+func TestPublicListAndBookOrder(t *testing.T) {
+	handler, db := newTestRouterDB(t, "admin", "s3cret")
+	key := issueKey(t, handler)
+	cookies := loginAdmin(t, handler)
+	categoryID := createCategory(t, handler, cookies, "随笔")
+	otherID := createCategory(t, handler, cookies, "项目")
+
+	const (
+		bookID  = int64(10)
+		firstID = int64(20)
+		laterID = int64(30)
+	)
+	parent := bookID
+	pushNotes(t, handler, key,
+		noteItem(bookID, "book", nil, "书", docParagraph("目录"), []int64{laterID, firstID}, 1, nil),
+		noteItem(firstID, "note", &parent, "先发", docParagraph("先"), nil, 1, nil),
+		noteItem(laterID, "note", &parent, "后写", docParagraph("后"), nil, 1, nil),
+	)
+	status, body := publish(t, handler, key, map[string]any{
+		"noteId": firstID, "bookId": bookID, "categoryId": categoryID,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("publish first: %d %s", status, body)
+	}
+	var published struct {
+		PublishedAt string `json:"publishedAt"`
+	}
+	if err := json.Unmarshal([]byte(body), &published); err != nil {
+		t.Fatal(err)
+	}
+	status, body = publish(t, handler, key, map[string]any{"noteId": laterID, "bookId": bookID})
+	if status != http.StatusOK {
+		t.Fatalf("publish later: %d %s", status, body)
+	}
+
+	page := publicListPage(t, handler, "")
+	if page.Page != 1 || page.PageSize != 20 || page.Total != 2 || len(page.Posts) != 2 {
+		t.Fatalf("default page: %#v", page)
+	}
+	if page.Posts[0].NoteID != laterID || page.Posts[1].NoteID != firstID {
+		t.Fatalf("default order: %#v", page.Posts)
+	}
+	firstPage := publicListPage(t, handler, "?pageSize=1")
+	secondPage := publicListPage(t, handler, "?page=2&pageSize=1")
+	if firstPage.Total != 2 || len(firstPage.Posts) != 1 || firstPage.Posts[0].NoteID != laterID {
+		t.Fatalf("page 1: %#v", firstPage)
+	}
+	if secondPage.Page != 2 || secondPage.PageSize != 1 || len(secondPage.Posts) != 1 || secondPage.Posts[0].NoteID != firstID {
+		t.Fatalf("page 2: %#v", secondPage)
+	}
+	empty := publicListPage(t, handler, "?page=3&pageSize=1")
+	if empty.Page != 3 || empty.Total != 2 || len(empty.Posts) != 0 {
+		t.Fatalf("page past end: %#v", empty)
+	}
+	filtered := publicListPage(t, handler, "?categoryId="+strconv.FormatInt(categoryID, 10)+"&pageSize=1")
+	if filtered.Total != 2 || len(filtered.Posts) != 1 || filtered.Posts[0].NoteID != laterID {
+		t.Fatalf("category page: %#v", filtered)
+	}
+	other := publicListPage(t, handler, "?categoryId="+strconv.FormatInt(otherID, 10))
+	if other.Total != 0 || len(other.Posts) != 0 {
+		t.Fatalf("empty category: %#v", other)
+	}
+	for _, query := range []string{"?page=0", "?pageSize=0", "?pageSize=51", "?page=nope"} {
+		if code := publicStatus(t, handler, "/api/blog/posts"+query); code != http.StatusBadRequest {
+			t.Fatalf("bad %s: %d", query, code)
+		}
+	}
+
+	if got := siblingNoteIDs(publicDetail(t, handler, firstID)); !sameIDs(got, []int64{laterID, firstID}) {
+		t.Fatalf("siblings at publish: %v", got)
+	}
+	swapped, err := json.Marshal([]int64{firstID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE notes SET child_order = ? WHERE id = ?`, string(swapped), bookID); err != nil {
+		t.Fatal(err)
+	}
+	if got := siblingNoteIDs(publicDetail(t, handler, firstID)); !sameIDs(got, []int64{laterID, firstID}) {
+		t.Fatalf("siblings ignore raw child_order: %v", got)
+	}
+
+	base := int64(1)
+	pushNotes(t, handler, key, noteItem(bookID, "book", nil, "书", docParagraph("目录"), []int64{firstID, laterID}, 2, &base))
+	if got := siblingNoteIDs(publicDetail(t, handler, firstID)); !sameIDs(got, []int64{firstID, laterID}) {
+		t.Fatalf("siblings after sync: %v", got)
+	}
+	if _, err := db.Exec(`UPDATE published_books SET article_order = '[]' WHERE book_id = ?`, bookID); err != nil {
+		t.Fatal(err)
+	}
+	if err := postpkg.NewStore(db, asset.NewStore(db, t.TempDir()), t.TempDir()).BackfillArticleOrder(); err != nil {
+		t.Fatal(err)
+	}
+	if got := siblingNoteIDs(publicDetail(t, handler, firstID)); !sameIDs(got, []int64{firstID, laterID}) {
+		t.Fatalf("siblings after backfill: %v", got)
+	}
+
+	base = 2
+	pushNotes(t, handler, key, noteItem(bookID, "book", nil, "书", docParagraph("目录"), []int64{laterID}, 3, &base))
+	if got := siblingNoteIDs(publicDetail(t, handler, firstID)); !sameIDs(got, []int64{laterID, firstID}) {
+		t.Fatalf("missing id appended: %v", got)
+	}
+
+	if _, err := db.Exec(`UPDATE posts SET updated_at = ? WHERE note_id = ?`, "2000-01-01T00:00:00Z", firstID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE posts SET updated_at = ? WHERE note_id = ?`, "2000-01-02T00:00:00Z", laterID); err != nil {
+		t.Fatal(err)
+	}
+	if got := publicList(t, handler, ""); len(got) != 2 || got[0].NoteID != laterID {
+		t.Fatalf("order before republish: %#v", got)
+	}
+	status, body = publish(t, handler, key, map[string]any{"noteId": firstID, "bookId": bookID})
+	if status != http.StatusOK {
+		t.Fatalf("republish: %d %s", status, body)
+	}
+	var again struct {
+		PublishedAt string `json:"publishedAt"`
+	}
+	if err := json.Unmarshal([]byte(body), &again); err != nil {
+		t.Fatal(err)
+	}
+	if again.PublishedAt != published.PublishedAt {
+		t.Fatalf("publishedAt changed: %s -> %s", published.PublishedAt, again.PublishedAt)
+	}
+	if got := publicList(t, handler, ""); len(got) != 2 || got[0].NoteID != firstID || got[1].NoteID != laterID {
+		t.Fatalf("republish moves to front: %#v", got)
+	}
+	if got := siblingNoteIDs(publicDetail(t, handler, firstID)); !sameIDs(got, []int64{laterID, firstID}) {
+		t.Fatalf("republish keeps book order: %v", got)
+	}
+
+	stale := int64(1)
+	conflictBody, err := json.Marshal(struct {
+		Notes []syncpkg.PushItem `json:"notes"`
+	}{Notes: []syncpkg.PushItem{
+		noteItem(bookID, "book", nil, "书", docParagraph("目录"), []int64{firstID}, 9, &stale),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, authed(http.MethodPost, "/api/sync/push", key, string(conflictBody)))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"conflict"`) {
+		t.Fatalf("conflict push: %d %s", w.Code, w.Body.String())
+	}
+	if got := siblingNoteIDs(publicDetail(t, handler, firstID)); !sameIDs(got, []int64{laterID, firstID}) {
+		t.Fatalf("conflict keeps book order: %v", got)
+	}
+
+	base = 3
+	deleted := noteItem(bookID, "book", nil, "书", docParagraph("目录"), []int64{}, 4, &base)
+	gone := "2024-06-01T00:00:00Z"
+	deleted.Note.DeletedAt = &gone
+	pushNotes(t, handler, key, deleted)
+	detail := publicDetail(t, handler, firstID)
+	if detail.BookTitle != "" {
+		t.Fatalf("deleted book title: %q", detail.BookTitle)
+	}
+	if got := siblingNoteIDs(detail); !sameIDs(got, []int64{laterID, firstID}) {
+		t.Fatalf("deleted book keeps order: %v", got)
+	}
+
+	unpublish(t, handler, key, laterID)
+	if got := siblingNoteIDs(publicDetail(t, handler, firstID)); !sameIDs(got, []int64{firstID}) {
+		t.Fatalf("unpublish drops sibling: %v", got)
+	}
+	if got := publicListPage(t, handler, ""); got.Total != 1 || len(got.Posts) != 1 || got.Posts[0].NoteID != firstID {
+		t.Fatalf("list after unpublish: %#v", got)
+	}
+}
+
+func siblingNoteIDs(detail publicDetailBody) []int64 {
+	ids := make([]int64, len(detail.Siblings))
+	for i, item := range detail.Siblings {
+		ids[i] = item.NoteID
+	}
+	return ids
+}
+
+func sameIDs(got, want []int64) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
 }

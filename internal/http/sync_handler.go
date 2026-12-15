@@ -9,16 +9,18 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/youmean/umean-server/internal/asset"
+	"github.com/youmean/umean-server/internal/post"
 	"github.com/youmean/umean-server/internal/sync"
 )
 
 type SyncHandler struct {
 	notes  *sync.Service
 	assets *asset.Store
+	posts  *post.Store
 }
 
-func NewSyncHandler(notes *sync.Service, assets *asset.Store) *SyncHandler {
-	return &SyncHandler{notes: notes, assets: assets}
+func NewSyncHandler(notes *sync.Service, assets *asset.Store, posts *post.Store) *SyncHandler {
+	return &SyncHandler{notes: notes, assets: assets, posts: posts}
 }
 
 func (h *SyncHandler) Push(c *gin.Context) {
@@ -40,6 +42,18 @@ func (h *SyncHandler) Push(c *gin.Context) {
 	}
 	if results == nil {
 		results = []sync.PushResult{}
+	}
+	for _, result := range results {
+		if result.Status != "accepted" || result.Note == nil {
+			continue
+		}
+		if result.Note.Kind != "book" || result.Note.DeletedAt != nil {
+			continue
+		}
+		if err := h.posts.SyncBookOrder(result.Note.ID); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "book order failed"})
+			return
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"results": results})
 }

@@ -75,12 +75,41 @@ func (h *PostHandler) ListPublic(c *gin.Context) {
 		}
 		categoryID = id
 	}
-	list, err := h.store.List(categoryID)
+	page, ok := queryBounded(c, "page", 1, 0)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
+		return
+	}
+	pageSize, ok := queryBounded(c, "pageSize", post.DefaultPageSize, post.MaxPageSize)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
+		return
+	}
+	list, err := h.store.List(categoryID, page, pageSize)
 	if err != nil {
 		writePostErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"posts": list})
+	c.JSON(http.StatusOK, gin.H{
+		"posts":    list.Posts,
+		"page":     list.Page,
+		"pageSize": list.PageSize,
+		"total":    list.Total,
+	})
+}
+
+// queryBounded reads a positive integer query. An empty value uses fallback.
+// max 0 means no upper bound. A missing or invalid value returns ok false.
+func queryBounded(c *gin.Context, name string, fallback, max int) (int, bool) {
+	raw := strings.TrimSpace(c.Query(name))
+	if raw == "" {
+		return fallback, true
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || (max > 0 && n > max) {
+		return 0, false
+	}
+	return n, true
 }
 
 func (h *PostHandler) GetPublic(c *gin.Context) {

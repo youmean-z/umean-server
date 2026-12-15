@@ -4,12 +4,18 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/youmean/umean-server/internal/asset"
+)
+
+const (
+	DefaultPageSize = 20
+	MaxPageSize     = 50
 )
 
 var (
@@ -51,6 +57,14 @@ type Detail struct {
 	Content   json.RawMessage `json:"content"`
 	BookTitle string          `json:"bookTitle"`
 	Siblings  []Sibling       `json:"siblings"`
+}
+
+// ListPage is one page of the public article index.
+type ListPage struct {
+	Posts    []Post
+	Page     int
+	PageSize int
+	Total    int
 }
 
 // Published is the publish call result.
@@ -184,8 +198,13 @@ func (s *Store) Publish(noteID, bookID int64, categoryID *int64, now time.Time) 
 	if err != nil {
 		return Published{}, err
 	}
-
+	if err := rewriteArticleOrder(tx, bookID); err != nil {
+		return Published{}, err
+	}
 	if oldBook.Valid && oldBook.Int64 != bookID {
+		if err := rewriteArticleOrder(tx, oldBook.Int64); err != nil {
+			return Published{}, err
+		}
 		if err := clearBookIfEmpty(tx, oldBook.Int64); err != nil {
 			return Published{}, err
 		}
@@ -274,6 +293,9 @@ func (s *Store) Unpublish(noteID int64) error {
 	if _, err := tx.Exec(`DELETE FROM posts WHERE note_id = ?`, noteID); err != nil {
 		return err
 	}
+	if err := rewriteArticleOrder(tx, bookID); err != nil {
+		return err
+	}
 	if err := clearBookIfEmpty(tx, bookID); err != nil {
 		return err
 	}
@@ -284,20 +306,36 @@ func (s *Store) Unpublish(noteID int64) error {
 	return nil
 }
 
-// List returns published articles, newest first. categoryID 0 lists every category.
-func (s *Store) List(categoryID int64) ([]Post, error) {
-	query := postSelect + ` ORDER BY p.published_at DESC, p.note_id DESC`
+// List returns one page of published articles, most recently updated first.
+// categoryID 0 lists every category. A page past the end has an empty Posts slice.
+func (s *Store) List(categoryID int64, page, pageSize int) (ListPage, error) {
+	if page < 1 || pageSize < 1 || pageSize > MaxPageSize {
+		return ListPage{}, ErrBadRequest
+	}
+	where := ""
 	args := []any{}
 	if categoryID > 0 {
-		query = postSelect + ` WHERE b.category_id = ? ORDER BY p.published_at DESC, p.note_id DESC`
+		where = ` WHERE b.category_id = ?`
 		args = append(args, categoryID)
 	}
-	rows, err := s.db.Query(query, args...)
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) `+postFrom+where, args...).Scan(&total); err != nil {
+		return ListPage{}, err
+	}
+	out := ListPage{Posts: []Post{}, Page: page, PageSize: pageSize, Total: total}
+	if page-1 > math.MaxInt/pageSize {
+		return out, nil
+	}
+	offset := (page - 1) * pageSize
+	if offset >= total {
+		return out, nil
+	}
+	query := postSelect + where + ` ORDER BY p.updated_at DESC, p.note_id DESC LIMIT ? OFFSET ?`
+	rows, err := s.db.Query(query, append(append([]any{}, args...), pageSize, offset)...)
 	if err != nil {
-		return nil, err
+		return ListPage{}, err
 	}
 	defer rows.Close()
-	list := []Post{}
 	for rows.Next() {
 		var post Post
 		var tags string
@@ -305,12 +343,12 @@ func (s *Store) List(categoryID int64) ([]Post, error) {
 			&post.NoteID, &post.BookID, &post.CategoryID, &post.CategoryName,
 			&post.Title, &post.Excerpt, &tags, &post.PublishedAt, &post.UpdatedAt,
 		); err != nil {
-			return nil, err
+			return ListPage{}, err
 		}
 		post.Tags = decodeTags(tags)
-		list = append(list, post)
+		out.Posts = append(out.Posts, post)
 	}
-	return list, rows.Err()
+	return out, rows.Err()
 }
 
 // ListBook returns published notes in one book, without titles or bodies.
@@ -337,7 +375,8 @@ func (s *Store) ListBook(bookID int64) ([]BookPost, error) {
 	return list, rows.Err()
 }
 
-// Get returns one published article and its siblings in the book's current order.
+// Get returns one published article. Siblings follow published_books.article_order.
+// BookTitle still comes from the live book note when that note is present.
 func (s *Store) Get(noteID int64) (Detail, error) {
 	if noteID < 1 {
 		return Detail{}, ErrBadRequest
@@ -360,39 +399,84 @@ func (s *Store) Get(noteID int64) (Detail, error) {
 	detail.Siblings = []Sibling{{NoteID: detail.NoteID, Title: detail.Title}}
 
 	book, err := loadNote(s.db, detail.BookID)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && (book.DeletedAt.Valid || book.Kind != "book")) {
+	if err == nil && !book.DeletedAt.Valid && book.Kind == "book" {
+		detail.BookTitle = book.Title
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Detail{}, err
+	}
+
+	var raw string
+	err = s.db.QueryRow(`SELECT article_order FROM published_books WHERE book_id = ?`, detail.BookID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
 		return detail, nil
 	}
 	if err != nil {
 		return Detail{}, err
-	}
-	detail.BookTitle = book.Title
-	order := parseIDs(book.ChildOrder)
-	if len(order) == 0 {
-		return detail, nil
 	}
 	titles, err := titlesByBook(s.db, detail.BookID)
 	if err != nil {
 		return Detail{}, err
 	}
-	siblings := make([]Sibling, 0, len(order))
-	seen := map[int64]struct{}{}
-	for _, id := range order {
-		title, ok := titles[id]
-		if !ok {
+	detail.Siblings = siblingsFromOrder(parseIDs(raw), titles, detail.NoteID, detail.Title)
+	return detail, nil
+}
+
+// SyncBookOrder rewrites one published book's article order from its live child_order.
+// A missing, deleted, or unpublished book leaves the stored order untouched.
+func (s *Store) SyncBookOrder(bookID int64) error {
+	if bookID < 1 {
+		return nil
+	}
+	note, err := loadNote(s.db, bookID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (note.DeletedAt.Valid || note.Kind != "book")) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := rewriteArticleOrder(tx, bookID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// BackfillArticleOrder fills empty article_order values from the live book note.
+// A book that is already gone keeps an empty order.
+func (s *Store) BackfillArticleOrder() error {
+	rows, err := s.db.Query(`SELECT book_id FROM published_books WHERE article_order IS NULL OR article_order = '' OR article_order = '[]'`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		note, err := loadNote(s.db, id)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (note.DeletedAt.Valid || note.Kind != "book")) {
 			continue
 		}
-		siblings = append(siblings, Sibling{NoteID: id, Title: title})
-		seen[id] = struct{}{}
+		if err != nil {
+			return err
+		}
+		if err := s.SyncBookOrder(id); err != nil {
+			return err
+		}
 	}
-	if _, ok := seen[detail.NoteID]; !ok {
-		siblings = append(siblings, Sibling{NoteID: detail.NoteID, Title: detail.Title})
-	}
-	if len(siblings) == 0 {
-		siblings = []Sibling{{NoteID: detail.NoteID, Title: detail.Title}}
-	}
-	detail.Siblings = siblings
-	return detail, nil
+	return nil
 }
 
 // MediaPath is the public file for a published asset key.
@@ -408,17 +492,18 @@ func (s *Store) MediaPath(key string) (string, error) {
 	return path, nil
 }
 
-const postSelect = `
-	SELECT p.note_id, p.book_id, b.category_id, c.name, p.title, COALESCE(p.excerpt, ''), COALESCE(p.tags, '[]'), p.published_at, p.updated_at
+const postFrom = `
 	FROM posts p
 	JOIN published_books b ON b.book_id = p.book_id
 	JOIN categories c ON c.id = b.category_id`
 
+const postSelect = `
+	SELECT p.note_id, p.book_id, b.category_id, c.name, p.title, COALESCE(p.excerpt, ''), COALESCE(p.tags, '[]'), p.published_at, p.updated_at
+` + postFrom
+
 const postSelectDetail = `
 	SELECT p.note_id, p.book_id, b.category_id, c.name, p.title, COALESCE(p.excerpt, ''), COALESCE(p.tags, '[]'), p.published_at, p.updated_at, p.content
-	FROM posts p
-	JOIN published_books b ON b.book_id = p.book_id
-	JOIN categories c ON c.id = b.category_id`
+` + postFrom
 
 func resolveCategory(tx *sql.Tx, bookID int64, categoryID *int64) (int64, bool, error) {
 	var existing int64
@@ -505,7 +590,11 @@ func titlesByBook(db *sql.DB, bookID int64) (map[int64]string, error) {
 	return out, rows.Err()
 }
 
-func loadNote(db *sql.DB, id int64) (noteHead, error) {
+type rowQuery interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func loadNote(db rowQuery, id int64) (noteHead, error) {
 	var note noteHead
 	err := db.QueryRow(
 		`SELECT id, kind, parent_id, title, content, tags, child_order, deleted_at FROM notes WHERE id = ?`,
@@ -524,6 +613,114 @@ func replacePostTags(tx *sql.Tx, noteID int64, tags []string) error {
 		}
 	}
 	return nil
+}
+
+func rewriteArticleOrder(tx *sql.Tx, bookID int64) error {
+	var current string
+	err := tx.QueryRow(`SELECT article_order FROM published_books WHERE book_id = ?`, bookID).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	published, err := publishedNoteIDs(tx, bookID)
+	if err != nil {
+		return err
+	}
+	child := parseIDs(current)
+	note, err := loadNote(tx, bookID)
+	if err == nil && !note.DeletedAt.Valid && note.Kind == "book" {
+		child = parseIDs(note.ChildOrder)
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	raw, err := encodeIDs(buildArticleOrder(child, published))
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE published_books SET article_order = ? WHERE book_id = ?`, raw, bookID)
+	return err
+}
+
+func publishedNoteIDs(tx *sql.Tx, bookID int64) ([]int64, error) {
+	rows, err := tx.Query(`SELECT note_id FROM posts WHERE book_id = ? ORDER BY note_id`, bookID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func buildArticleOrder(child, published []int64) []int64 {
+	live := make(map[int64]struct{}, len(published))
+	for _, id := range published {
+		if id > 0 {
+			live[id] = struct{}{}
+		}
+	}
+	seen := make(map[int64]struct{}, len(live))
+	out := make([]int64, 0, len(live))
+	for _, id := range child {
+		if _, ok := live[id]; !ok {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	for _, id := range published {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		if _, ok := live[id]; !ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func siblingsFromOrder(order []int64, titles map[int64]string, noteID int64, title string) []Sibling {
+	siblings := make([]Sibling, 0, len(order)+1)
+	seen := map[int64]struct{}{}
+	for _, id := range order {
+		itemTitle, ok := titles[id]
+		if !ok {
+			continue
+		}
+		siblings = append(siblings, Sibling{NoteID: id, Title: itemTitle})
+		seen[id] = struct{}{}
+	}
+	if _, ok := seen[noteID]; !ok {
+		siblings = append(siblings, Sibling{NoteID: noteID, Title: title})
+	}
+	if len(siblings) == 0 {
+		return []Sibling{{NoteID: noteID, Title: title}}
+	}
+	return siblings
+}
+
+func encodeIDs(ids []int64) (string, error) {
+	if ids == nil {
+		ids = []int64{}
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
 }
 
 func parseIDs(raw string) []int64 {
