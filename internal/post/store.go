@@ -35,6 +35,7 @@ type Post struct {
 	Title        string   `json:"title"`
 	Excerpt      string   `json:"excerpt"`
 	Tags         []string `json:"tags"`
+	Cover        string   `json:"cover"`
 	PublishedAt  string   `json:"publishedAt"`
 	UpdatedAt    string   `json:"updatedAt"`
 }
@@ -125,7 +126,7 @@ func (s *Store) Publish(noteID, bookID int64, categoryID *int64, now time.Time) 
 		return Published{}, ErrBadRequest
 	}
 
-	content, copies, excerpt, err := rewriteContent(note.Content, s.assets)
+	content, copies, excerpt, cover, err := rewriteContent(note.Content, s.assets)
 	if err != nil {
 		return Published{}, err
 	}
@@ -167,17 +168,17 @@ func (s *Store) Publish(noteID, bookID int64, categoryID *int64, now time.Time) 
 	if errors.Is(err, sql.ErrNoRows) {
 		publishedAt = stamp
 		_, err = tx.Exec(
-			`INSERT INTO posts (note_id, book_id, title, content, excerpt, tags, status, published_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, 'published', ?, ?)`,
-			noteID, bookID, note.Title, content, excerpt, tagsJSON, publishedAt, stamp,
+			`INSERT INTO posts (note_id, book_id, title, content, excerpt, tags, cover, status, published_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, 'published', ?, ?)`,
+			noteID, bookID, note.Title, content, excerpt, tagsJSON, cover, publishedAt, stamp,
 		)
 	} else if err != nil {
 		return Published{}, err
 	} else {
 		_, err = tx.Exec(
-			`UPDATE posts SET book_id = ?, title = ?, content = ?, excerpt = ?, tags = ?, status = 'published', updated_at = ?
+			`UPDATE posts SET book_id = ?, title = ?, content = ?, excerpt = ?, tags = ?, cover = ?, status = 'published', updated_at = ?
 			 WHERE note_id = ?`,
-			bookID, note.Title, content, excerpt, tagsJSON, stamp, noteID,
+			bookID, note.Title, content, excerpt, tagsJSON, cover, stamp, noteID,
 		)
 	}
 	if err != nil {
@@ -189,11 +190,14 @@ func (s *Store) Publish(noteID, bookID int64, categoryID *int64, now time.Time) 
 
 	if freshBook {
 		_, err = tx.Exec(
-			`INSERT INTO published_books (book_id, category_id, created_at, updated_at) VALUES (?, ?, ?, ?)`,
-			bookID, category, stamp, stamp,
+			`INSERT INTO published_books (book_id, category_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+			bookID, category, book.Title, stamp, stamp,
 		)
 	} else {
-		_, err = tx.Exec(`UPDATE published_books SET updated_at = ? WHERE book_id = ?`, stamp, bookID)
+		_, err = tx.Exec(
+			`UPDATE published_books SET title = ?, updated_at = ? WHERE book_id = ?`,
+			book.Title, stamp, bookID,
+		)
 	}
 	if err != nil {
 		return Published{}, err
@@ -307,17 +311,13 @@ func (s *Store) Unpublish(noteID int64) error {
 }
 
 // List returns one page of published articles, most recently updated first.
-// categoryID 0 lists every category. A page past the end has an empty Posts slice.
-func (s *Store) List(categoryID int64, page, pageSize int) (ListPage, error) {
+// categoryID 0 lists every category. query and tag are optional filters and apply to the total.
+// A page past the end has an empty Posts slice.
+func (s *Store) List(categoryID int64, page, pageSize int, query, tag string) (ListPage, error) {
 	if page < 1 || pageSize < 1 || pageSize > MaxPageSize {
 		return ListPage{}, ErrBadRequest
 	}
-	where := ""
-	args := []any{}
-	if categoryID > 0 {
-		where = ` WHERE b.category_id = ?`
-		args = append(args, categoryID)
-	}
+	where, args := listWhere(categoryID, query, tag)
 	var total int
 	if err := s.db.QueryRow(`SELECT COUNT(*) `+postFrom+where, args...).Scan(&total); err != nil {
 		return ListPage{}, err
@@ -330,8 +330,8 @@ func (s *Store) List(categoryID int64, page, pageSize int) (ListPage, error) {
 	if offset >= total {
 		return out, nil
 	}
-	query := postSelect + where + ` ORDER BY p.updated_at DESC, p.note_id DESC LIMIT ? OFFSET ?`
-	rows, err := s.db.Query(query, append(append([]any{}, args...), pageSize, offset)...)
+	listQuery := postSelect + where + ` ORDER BY p.updated_at DESC, p.note_id DESC LIMIT ? OFFSET ?`
+	rows, err := s.db.Query(listQuery, append(append([]any{}, args...), pageSize, offset)...)
 	if err != nil {
 		return ListPage{}, err
 	}
@@ -341,7 +341,7 @@ func (s *Store) List(categoryID int64, page, pageSize int) (ListPage, error) {
 		var tags string
 		if err := rows.Scan(
 			&post.NoteID, &post.BookID, &post.CategoryID, &post.CategoryName,
-			&post.Title, &post.Excerpt, &tags, &post.PublishedAt, &post.UpdatedAt,
+			&post.Title, &post.Excerpt, &tags, &post.PublishedAt, &post.UpdatedAt, &post.Cover,
 		); err != nil {
 			return ListPage{}, err
 		}
@@ -349,6 +349,72 @@ func (s *Store) List(categoryID int64, page, pageSize int) (ListPage, error) {
 		out.Posts = append(out.Posts, post)
 	}
 	return out, rows.Err()
+}
+
+// HotTags returns the most used tags, up to limit. categoryID 0 counts every category.
+func (s *Store) HotTags(categoryID int64, limit int) ([]string, error) {
+	if limit < 1 {
+		return nil, ErrBadRequest
+	}
+	query := `
+		SELECT t.tag
+		FROM post_tags t
+		JOIN posts p ON p.note_id = t.note_id
+		JOIN published_books b ON b.book_id = p.book_id`
+	args := []any{}
+	if categoryID > 0 {
+		query += ` WHERE b.category_id = ?`
+		args = append(args, categoryID)
+	}
+	query += ` GROUP BY t.tag ORDER BY COUNT(*) DESC, t.tag ASC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	tags := []string{}
+	for rows.Next() {
+		var tag string
+		if err := rows.Scan(&tag); err != nil {
+			return nil, err
+		}
+		tags = append(tags, tag)
+	}
+	return tags, rows.Err()
+}
+
+func listWhere(categoryID int64, query, tag string) (string, []any) {
+	conds := []string{}
+	args := []any{}
+	if categoryID > 0 {
+		conds = append(conds, `b.category_id = ?`)
+		args = append(args, categoryID)
+	}
+	if tag != "" {
+		conds = append(conds, `EXISTS (SELECT 1 FROM post_tags t WHERE t.note_id = p.note_id AND t.tag = ?)`)
+		args = append(args, tag)
+	}
+	if query != "" {
+		pattern := "%" + escapeLike(query) + "%"
+		conds = append(conds, `(p.title LIKE ? ESCAPE '\' OR COALESCE(p.excerpt, '') LIKE ? ESCAPE '\')`)
+		args = append(args, pattern, pattern)
+	}
+	if len(conds) == 0 {
+		return "", args
+	}
+	return ` WHERE ` + strings.Join(conds, ` AND `), args
+}
+
+func escapeLike(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if r == '\\' || r == '%' || r == '_' {
+			b.WriteRune('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // ListBook returns published notes in one book, without titles or bodies.
@@ -375,8 +441,7 @@ func (s *Store) ListBook(bookID int64) ([]BookPost, error) {
 	return list, rows.Err()
 }
 
-// Get returns one published article. Siblings follow published_books.article_order.
-// BookTitle still comes from the live book note when that note is present.
+// Get returns one published article. Siblings and the book title come from published_books.
 func (s *Store) Get(noteID int64) (Detail, error) {
 	if noteID < 1 {
 		return Detail{}, ErrBadRequest
@@ -385,7 +450,7 @@ func (s *Store) Get(noteID int64) (Detail, error) {
 	var content, tags string
 	err := s.db.QueryRow(postSelectDetail+` WHERE p.note_id = ?`, noteID).Scan(
 		&detail.NoteID, &detail.BookID, &detail.CategoryID, &detail.CategoryName,
-		&detail.Title, &detail.Excerpt, &tags, &detail.PublishedAt, &detail.UpdatedAt,
+		&detail.Title, &detail.Excerpt, &tags, &detail.PublishedAt, &detail.UpdatedAt, &detail.Cover,
 		&content,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -398,15 +463,11 @@ func (s *Store) Get(noteID int64) (Detail, error) {
 	detail.Content = json.RawMessage(content)
 	detail.Siblings = []Sibling{{NoteID: detail.NoteID, Title: detail.Title}}
 
-	book, err := loadNote(s.db, detail.BookID)
-	if err == nil && !book.DeletedAt.Valid && book.Kind == "book" {
-		detail.BookTitle = book.Title
-	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return Detail{}, err
-	}
-
 	var raw string
-	err = s.db.QueryRow(`SELECT article_order FROM published_books WHERE book_id = ?`, detail.BookID).Scan(&raw)
+	err = s.db.QueryRow(
+		`SELECT COALESCE(title, ''), article_order FROM published_books WHERE book_id = ?`,
+		detail.BookID,
+	).Scan(&detail.BookTitle, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return detail, nil
 	}
@@ -442,12 +503,18 @@ func (s *Store) SyncBookOrder(bookID int64) error {
 	if err := rewriteArticleOrder(tx, bookID); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`UPDATE published_books SET title = ? WHERE book_id = ?`, note.Title, bookID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 // BackfillArticleOrder fills empty article_order values from the live book note.
 // A book that is already gone keeps an empty order.
 func (s *Store) BackfillArticleOrder() error {
+	if err := s.backfillBookTitles(); err != nil {
+		return err
+	}
 	rows, err := s.db.Query(`SELECT book_id FROM published_books WHERE article_order IS NULL OR article_order = '' OR article_order = '[]'`)
 	if err != nil {
 		return err
@@ -479,6 +546,38 @@ func (s *Store) BackfillArticleOrder() error {
 	return nil
 }
 
+func (s *Store) backfillBookTitles() error {
+	rows, err := s.db.Query(`SELECT book_id FROM published_books WHERE title = ''`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		note, err := loadNote(s.db, id)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (note.DeletedAt.Valid || note.Kind != "book")) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(`UPDATE published_books SET title = ? WHERE book_id = ? AND title = ''`, note.Title, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // MediaPath is the public file for a published asset key.
 func (s *Store) MediaPath(key string) (string, error) {
 	path, err := s.publicPath(key)
@@ -498,11 +597,11 @@ const postFrom = `
 	JOIN categories c ON c.id = b.category_id`
 
 const postSelect = `
-	SELECT p.note_id, p.book_id, b.category_id, c.name, p.title, COALESCE(p.excerpt, ''), COALESCE(p.tags, '[]'), p.published_at, p.updated_at
+	SELECT p.note_id, p.book_id, b.category_id, c.name, p.title, COALESCE(p.excerpt, ''), COALESCE(p.tags, '[]'), p.published_at, p.updated_at, COALESCE(p.cover, '')
 ` + postFrom
 
 const postSelectDetail = `
-	SELECT p.note_id, p.book_id, b.category_id, c.name, p.title, COALESCE(p.excerpt, ''), COALESCE(p.tags, '[]'), p.published_at, p.updated_at, p.content
+	SELECT p.note_id, p.book_id, b.category_id, c.name, p.title, COALESCE(p.excerpt, ''), COALESCE(p.tags, '[]'), p.published_at, p.updated_at, COALESCE(p.cover, ''), p.content
 ` + postFrom
 
 func resolveCategory(tx *sql.Tx, bookID int64, categoryID *int64) (int64, bool, error) {

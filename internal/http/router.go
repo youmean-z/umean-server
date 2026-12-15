@@ -103,6 +103,7 @@ func NewRouter(db *sql.DB, cfg config.Config) *gin.Engine {
 		blog.GET("/favicon", blogH.GetFavicon)
 		blog.GET("/posts", posts.ListPublic)
 		blog.GET("/posts/:noteId", posts.GetPublic)
+		blog.GET("/tags", posts.ListTags)
 	}
 
 	r.GET("/media/*key", posts.Media)

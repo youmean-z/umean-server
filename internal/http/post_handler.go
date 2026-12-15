@@ -85,7 +85,7 @@ func (h *PostHandler) ListPublic(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
 		return
 	}
-	list, err := h.store.List(categoryID, page, pageSize)
+	list, err := h.store.List(categoryID, page, pageSize, strings.TrimSpace(c.Query("q")), strings.TrimSpace(c.Query("tag")))
 	if err != nil {
 		writePostErr(c, err)
 		return
@@ -110,6 +110,24 @@ func queryBounded(c *gin.Context, name string, fallback, max int) (int, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+func (h *PostHandler) ListTags(c *gin.Context) {
+	var categoryID int64
+	if raw := strings.TrimSpace(c.Query("categoryId")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id < 1 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
+			return
+		}
+		categoryID = id
+	}
+	tags, err := h.store.HotTags(categoryID, 12)
+	if err != nil {
+		writePostErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"tags": tags})
 }
 
 func (h *PostHandler) GetPublic(c *gin.Context) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -537,6 +538,7 @@ type publicPost struct {
 	Title        string   `json:"title"`
 	Excerpt      string   `json:"excerpt"`
 	Tags         []string `json:"tags"`
+	Cover        string   `json:"cover"`
 }
 
 type publicDetailBody struct {
@@ -660,6 +662,12 @@ func TestPublicListAndBookOrder(t *testing.T) {
 	if got := siblingNoteIDs(publicDetail(t, handler, firstID)); !sameIDs(got, []int64{laterID, firstID}) {
 		t.Fatalf("siblings at publish: %v", got)
 	}
+	if _, err := db.Exec(`UPDATE notes SET title = ? WHERE id = ?`, "改库", bookID); err != nil {
+		t.Fatal(err)
+	}
+	if got := publicDetail(t, handler, firstID).BookTitle; got != "书" {
+		t.Fatalf("title ignores live note: %q", got)
+	}
 	swapped, err := json.Marshal([]int64{firstID})
 	if err != nil {
 		t.Fatal(err)
@@ -672,8 +680,12 @@ func TestPublicListAndBookOrder(t *testing.T) {
 	}
 
 	base := int64(1)
-	pushNotes(t, handler, key, noteItem(bookID, "book", nil, "书", docParagraph("目录"), []int64{firstID, laterID}, 2, &base))
-	if got := siblingNoteIDs(publicDetail(t, handler, firstID)); !sameIDs(got, []int64{firstID, laterID}) {
+	pushNotes(t, handler, key, noteItem(bookID, "book", nil, "新书", docParagraph("目录"), []int64{firstID, laterID}, 2, &base))
+	synced := publicDetail(t, handler, firstID)
+	if synced.BookTitle != "新书" {
+		t.Fatalf("title after sync: %q", synced.BookTitle)
+	}
+	if got := siblingNoteIDs(synced); !sameIDs(got, []int64{firstID, laterID}) {
 		t.Fatalf("siblings after sync: %v", got)
 	}
 	if _, err := db.Exec(`UPDATE published_books SET article_order = '[]' WHERE book_id = ?`, bookID); err != nil {
@@ -745,8 +757,8 @@ func TestPublicListAndBookOrder(t *testing.T) {
 	deleted.Note.DeletedAt = &gone
 	pushNotes(t, handler, key, deleted)
 	detail := publicDetail(t, handler, firstID)
-	if detail.BookTitle != "" {
-		t.Fatalf("deleted book title: %q", detail.BookTitle)
+	if detail.BookTitle != "书" {
+		t.Fatalf("deleted book keeps title: %q", detail.BookTitle)
 	}
 	if got := siblingNoteIDs(detail); !sameIDs(got, []int64{laterID, firstID}) {
 		t.Fatalf("deleted book keeps order: %v", got)
@@ -759,6 +771,121 @@ func TestPublicListAndBookOrder(t *testing.T) {
 	if got := publicListPage(t, handler, ""); got.Total != 1 || len(got.Posts) != 1 || got.Posts[0].NoteID != firstID {
 		t.Fatalf("list after unpublish: %#v", got)
 	}
+}
+
+func TestPublicSearchTagsAndCover(t *testing.T) {
+	handler := newTestRouter(t, "admin", "s3cret")
+	key := issueKey(t, handler)
+	cookies := loginAdmin(t, handler)
+	essays := createCategory(t, handler, cookies, "随笔")
+	projects := createCategory(t, handler, cookies, "项目")
+
+	const (
+		bookA = int64(10)
+		bookB = int64(11)
+		alpha = int64(20)
+		beta  = int64(21)
+		gamma = int64(22)
+		image = "2020/05/06/abcdef0123456789.jpg"
+	)
+	uploadAsset(t, handler, key, image, alpha, "pixels")
+	parentA := bookA
+	parentB := bookB
+	alphaItem := noteItem(alpha, "note", &parentA, "Alpha Guide", docWithImage("intro", "asset:"+image), nil, 1, nil)
+	alphaItem.Note.Tags = []string{"Go", "目录"}
+	betaItem := noteItem(beta, "note", &parentA, "Beta notes", docParagraph("alpha inside"), nil, 1, nil)
+	betaItem.Note.Tags = []string{"Go"}
+	gammaItem := noteItem(gamma, "note", &parentB, "Alpha other", docParagraph("plain"), nil, 1, nil)
+	gammaItem.Note.Tags = []string{"项目"}
+	pushNotes(t, handler, key,
+		noteItem(bookA, "book", nil, "随笔集", docParagraph("书"), []int64{alpha, beta}, 1, nil),
+		noteItem(bookB, "book", nil, "项目集", docParagraph("书"), []int64{gamma}, 1, nil),
+		alphaItem, betaItem, gammaItem,
+	)
+	status, body := publish(t, handler, key, map[string]any{"noteId": alpha, "bookId": bookA, "categoryId": essays})
+	if status != http.StatusOK {
+		t.Fatalf("publish alpha: %d %s", status, body)
+	}
+	status, body = publish(t, handler, key, map[string]any{"noteId": beta, "bookId": bookA})
+	if status != http.StatusOK {
+		t.Fatalf("publish beta: %d %s", status, body)
+	}
+	status, body = publish(t, handler, key, map[string]any{"noteId": gamma, "bookId": bookB, "categoryId": projects})
+	if status != http.StatusOK {
+		t.Fatalf("publish gamma: %d %s", status, body)
+	}
+
+	both := publicListPage(t, handler, "?q=alpha&tag=Go")
+	if both.Total != 2 || !sameIDs(noteIDs(both.Posts), []int64{beta, alpha}) {
+		t.Fatalf("q and tag: %#v", both)
+	}
+	folded := publicListPage(t, handler, "?q=ALPHA&tag=Go&categoryId="+strconv.FormatInt(essays, 10))
+	if folded.Total != 2 || len(folded.Posts) != 2 {
+		t.Fatalf("case fold: %#v", folded)
+	}
+	onlyGamma := publicListPage(t, handler, "?q=alpha&tag="+url.QueryEscape("项目"))
+	if onlyGamma.Total != 1 || len(onlyGamma.Posts) != 1 || onlyGamma.Posts[0].NoteID != gamma {
+		t.Fatalf("other tag: %#v", onlyGamma)
+	}
+	literal := publicListPage(t, handler, "?q="+url.QueryEscape("%"))
+	if literal.Total != 0 || len(literal.Posts) != 0 {
+		t.Fatalf("escaped percent: %#v", literal)
+	}
+
+	if got := publicTags(t, handler, ""); !sameStrings(got, []string{"Go", "目录", "项目"}) {
+		t.Fatalf("hot tags: %#v", got)
+	}
+	if got := publicTags(t, handler, "?categoryId="+strconv.FormatInt(essays, 10)); !sameStrings(got, []string{"Go", "目录"}) {
+		t.Fatalf("category tags: %#v", got)
+	}
+	if code := publicStatus(t, handler, "/api/blog/tags?categoryId=nope"); code != http.StatusBadRequest {
+		t.Fatalf("bad tags query: %d", code)
+	}
+
+	listed := publicList(t, handler, "?tag=Go&pageSize=1")
+	if len(listed) != 1 || listed[0].NoteID != beta || listed[0].Cover != "" {
+		t.Fatalf("beta cover: %#v", listed)
+	}
+	alphaPage := publicList(t, handler, "?q="+url.QueryEscape("Alpha Guide"))
+	if len(alphaPage) != 1 || alphaPage[0].Cover != "/media/"+image {
+		t.Fatalf("alpha cover: %#v", alphaPage)
+	}
+}
+
+func publicTags(t *testing.T, handler http.Handler, query string) []string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/blog/tags"+query, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("tags: %d %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Tags []string `json:"tags"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Tags
+}
+
+func noteIDs(posts []publicPost) []int64 {
+	ids := make([]int64, len(posts))
+	for i, post := range posts {
+		ids[i] = post.NoteID
+	}
+	return ids
+}
+
+func sameStrings(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func siblingNoteIDs(detail publicDetailBody) []int64 {

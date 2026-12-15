@@ -26,25 +26,26 @@ type copiedAsset struct {
 	size int64
 }
 
-func rewriteContent(raw string, blobs *asset.Store) (string, []copiedAsset, string, error) {
+func rewriteContent(raw string, blobs *asset.Store) (string, []copiedAsset, string, string, error) {
 	var doc any
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
-		return "", nil, "", ErrBadRequest
+		return "", nil, "", "", ErrBadRequest
 	}
 	seen := map[string]struct{}{}
 	copies := []copiedAsset{}
-	next, err := rewriteNode(doc, blobs, seen, &copies)
+	var cover string
+	next, err := rewriteNode(doc, blobs, seen, &copies, &cover)
 	if err != nil {
-		return "", nil, "", err
+		return "", nil, "", "", err
 	}
 	body, err := json.Marshal(next)
 	if err != nil {
-		return "", nil, "", err
+		return "", nil, "", "", err
 	}
-	return string(body), copies, excerptOf(next), nil
+	return string(body), copies, excerptOf(next), cover, nil
 }
 
-func rewriteNode(node any, blobs *asset.Store, seen map[string]struct{}, copies *[]copiedAsset) (any, error) {
+func rewriteNode(node any, blobs *asset.Store, seen map[string]struct{}, copies *[]copiedAsset, cover *string) (any, error) {
 	obj, ok := node.(map[string]any)
 	if !ok {
 		return node, nil
@@ -79,8 +80,12 @@ func rewriteNode(node any, blobs *asset.Store, seen map[string]struct{}, copies 
 					size: int64(len(body)),
 				})
 			}
-			attrs["src"] = mediaPrefix + key
+			src = mediaPrefix + key
+			attrs["src"] = src
 			obj["attrs"] = attrs
+		}
+		if *cover == "" && src != "" {
+			*cover = src
 		}
 	}
 	content, ok := obj["content"].([]any)
@@ -88,7 +93,7 @@ func rewriteNode(node any, blobs *asset.Store, seen map[string]struct{}, copies 
 		return obj, nil
 	}
 	for i, child := range content {
-		next, err := rewriteNode(child, blobs, seen, copies)
+		next, err := rewriteNode(child, blobs, seen, copies, cover)
 		if err != nil {
 			return nil, err
 		}
