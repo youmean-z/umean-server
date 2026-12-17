@@ -744,15 +744,15 @@ func TestPublicListAndBookOrder(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, authed(http.MethodPost, "/api/sync/push", key, string(conflictBody)))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"conflict"`) {
-		t.Fatalf("conflict push: %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"accepted"`) {
+		t.Fatalf("stale book push: %d %s", w.Code, w.Body.String())
 	}
-	if got := siblingNoteIDs(publicDetail(t, handler, firstID)); !sameIDs(got, []int64{laterID, firstID}) {
-		t.Fatalf("conflict keeps book order: %v", got)
+	if got := siblingNoteIDs(publicDetail(t, handler, firstID)); !sameIDs(got, []int64{firstID, laterID}) {
+		t.Fatalf("stale merge keeps published ids: %v", got)
 	}
 
-	base = 3
-	deleted := noteItem(bookID, "book", nil, "书", docParagraph("目录"), []int64{}, 4, &base)
+	base = 4
+	deleted := noteItem(bookID, "book", nil, "书", docParagraph("目录"), []int64{}, 5, &base)
 	gone := "2024-06-01T00:00:00Z"
 	deleted.Note.DeletedAt = &gone
 	pushNotes(t, handler, key, deleted)
@@ -760,7 +760,7 @@ func TestPublicListAndBookOrder(t *testing.T) {
 	if detail.BookTitle != "书" {
 		t.Fatalf("deleted book keeps title: %q", detail.BookTitle)
 	}
-	if got := siblingNoteIDs(detail); !sameIDs(got, []int64{laterID, firstID}) {
+	if got := siblingNoteIDs(detail); !sameIDs(got, []int64{firstID, laterID}) {
 		t.Fatalf("deleted book keeps order: %v", got)
 	}
 

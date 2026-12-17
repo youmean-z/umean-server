@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -100,18 +101,13 @@ func (s *Service) pushOne(item PushItem, now time.Time) (PushResult, error) {
 		return PushResult{}, err
 	}
 
-	if note.ID == LibraryNoteID {
-		result, err := pushLibrary(tx, current, note, now)
-		if err != nil {
-			return PushResult{}, err
-		}
-		if err := tx.Commit(); err != nil {
-			return PushResult{}, err
-		}
-		return result, nil
-	}
-
 	if current == nil {
+		if isContainerKind(note.Kind) {
+			note.ChildOrder, err = withoutTombstones(tx, note.ChildOrder)
+			if err != nil {
+				return PushResult{}, err
+			}
+		}
 		if err := insertNote(tx, note, now); err != nil {
 			return PushResult{}, err
 		}
@@ -134,6 +130,22 @@ func (s *Service) pushOne(item PushItem, now time.Time) (PushResult, error) {
 
 	baseOK := item.BaseVersion != nil && *item.BaseVersion == current.Version && item.Version > current.Version
 	if baseOK {
+		if isContainerKind(note.Kind) || isContainerKind(current.Kind) {
+			note.ChildOrder, err = withoutTombstones(tx, note.ChildOrder)
+			if err != nil {
+				return PushResult{}, err
+			}
+			same, err = sameContent(*current, note)
+			if err != nil {
+				return PushResult{}, err
+			}
+			if same {
+				if err := tx.Commit(); err != nil {
+					return PushResult{}, err
+				}
+				return PushResult{ID: note.ID, Status: "identical", Version: current.Version, Note: current}, nil
+			}
+		}
 		if err := updateNote(tx, note, now); err != nil {
 			return PushResult{}, err
 		}
@@ -162,21 +174,34 @@ func (s *Service) pushOne(item PushItem, now time.Time) (PushResult, error) {
 		}, nil
 	}
 
+	if isContainerKind(current.Kind) || isContainerKind(note.Kind) {
+		result, err := mergeContainerOrder(tx, current, note, item.BaseVersion, now)
+		if err != nil {
+			return PushResult{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return PushResult{}, err
+		}
+		return result, nil
+	}
+
 	if err := tx.Commit(); err != nil {
 		return PushResult{}, err
 	}
 	return PushResult{ID: note.ID, Status: "conflict", Version: current.Version, Note: current}, nil
 }
 
-func pushLibrary(tx *sql.Tx, current *Note, incoming Note, now time.Time) (PushResult, error) {
-	if current == nil {
-		if err := insertNote(tx, incoming, now); err != nil {
-			return PushResult{}, err
-		}
-		return PushResult{ID: incoming.ID, Status: "accepted", Version: incoming.Version, Note: &incoming}, nil
+func mergeContainerOrder(tx *sql.Tx, current *Note, incoming Note, baseVersion *int64, now time.Time) (PushResult, error) {
+	base, err := loadBaseChildOrder(tx, current.ID, baseVersion)
+	if err != nil {
+		return PushResult{}, err
+	}
+	order, err := mergeLiveChildOrder(tx, base, current.ChildOrder, incoming.ChildOrder)
+	if err != nil {
+		return PushResult{}, err
 	}
 	merged := *current
-	merged.ChildOrder = unionIDs(current.ChildOrder, incoming.ChildOrder)
+	merged.ChildOrder = order
 	same, err := sameContent(*current, merged)
 	if err != nil {
 		return PushResult{}, err
@@ -228,7 +253,7 @@ func (s *Service) Pull(after int64, limit int) ([]Change, int64, error) {
 }
 
 func normalizeNote(note Note) Note {
-	if note.Content == nil || len(note.Content) == 0 {
+	if len(note.Content) == 0 {
 		note.Content = json.RawMessage(`{"type":"doc","content":[{"type":"paragraph"}]}`)
 	}
 	if note.Tags == nil {
@@ -243,24 +268,191 @@ func normalizeNote(note Note) Note {
 	return note
 }
 
-func unionIDs(server, incoming []int64) []int64 {
-	seen := make(map[int64]struct{}, len(server)+len(incoming))
-	out := make([]int64, 0, len(server)+len(incoming))
+func isContainerKind(kind string) bool {
+	return kind == "book" || kind == "shelf" || kind == "library"
+}
+
+// mergeChildOrder keeps local order for ids both sides still have.
+// An id in base but missing from either side is a delete.
+// An id only on the server is inserted beside the neighbor it followed there.
+// An empty base means the snapshot is unknown, so missing ids are not deletes.
+func mergeChildOrder(base, server, local []int64) []int64 {
+	inBase := idSet(base)
+	inServer := idSet(server)
+	deleted := map[int64]struct{}{}
+	for id := range inBase {
+		_, onServer := inServer[id]
+		if !onServer || !idIn(local, id) {
+			deleted[id] = struct{}{}
+		}
+	}
+
+	spine := make([]int64, 0, len(local)+len(server))
+	seen := map[int64]struct{}{}
+	for _, id := range local {
+		if _, drop := deleted[id]; drop {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		spine = append(spine, id)
+	}
 	for _, id := range server {
 		if _, ok := seen[id]; ok {
 			continue
 		}
+		if _, drop := deleted[id]; drop {
+			continue
+		}
+		if _, wasBase := inBase[id]; wasBase {
+			continue
+		}
+		spine = insertByNeighbor(spine, server, id)
 		seen[id] = struct{}{}
-		out = append(out, id)
 	}
-	for _, id := range incoming {
+	if spine == nil {
+		return []int64{}
+	}
+	return spine
+}
+
+func insertByNeighbor(spine, server []int64, id int64) []int64 {
+	pos := indexOf(server, id)
+	for i := pos - 1; i >= 0; i-- {
+		at := indexOf(spine, server[i])
+		if at >= 0 {
+			return insertAt(spine, at+1, id)
+		}
+	}
+	for i := pos + 1; i < len(server); i++ {
+		at := indexOf(spine, server[i])
+		if at >= 0 {
+			return insertAt(spine, at, id)
+		}
+	}
+	return append(spine, id)
+}
+
+func insertAt(order []int64, at int, id int64) []int64 {
+	if at < 0 {
+		at = 0
+	}
+	if at > len(order) {
+		at = len(order)
+	}
+	next := make([]int64, 0, len(order)+1)
+	next = append(next, order[:at]...)
+	next = append(next, id)
+	next = append(next, order[at:]...)
+	return next
+}
+
+func indexOf(order []int64, id int64) int {
+	for i, item := range order {
+		if item == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func idIn(order []int64, id int64) bool {
+	return indexOf(order, id) >= 0
+}
+
+func idSet(ids []int64) map[int64]struct{} {
+	out := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		out[id] = struct{}{}
+	}
+	return out
+}
+
+func mergeLiveChildOrder(tx *sql.Tx, base, server, local []int64) ([]int64, error) {
+	base, err := withoutTombstones(tx, base)
+	if err != nil {
+		return nil, err
+	}
+	server, err = withoutTombstones(tx, server)
+	if err != nil {
+		return nil, err
+	}
+	local, err = withoutTombstones(tx, local)
+	if err != nil {
+		return nil, err
+	}
+	return mergeChildOrder(base, server, local), nil
+}
+
+func withoutTombstones(tx *sql.Tx, ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return []int64{}, nil
+	}
+	holders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		holders[i] = "?"
+		args[i] = id
+	}
+	rows, err := tx.Query(
+		`SELECT id FROM notes WHERE deleted_at IS NOT NULL AND id IN (`+strings.Join(holders, ",")+`)`,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	dead := map[int64]struct{}{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		dead[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]int64, 0, len(ids))
+	seen := map[int64]struct{}{}
+	for _, id := range ids {
+		if _, drop := dead[id]; drop {
+			continue
+		}
 		if _, ok := seen[id]; ok {
 			continue
 		}
 		seen[id] = struct{}{}
 		out = append(out, id)
 	}
-	return out
+	return out, nil
+}
+
+func loadBaseChildOrder(tx *sql.Tx, id int64, baseVersion *int64) ([]int64, error) {
+	if baseVersion == nil {
+		return []int64{}, nil
+	}
+	var payload string
+	err := tx.QueryRow(
+		`SELECT payload FROM note_changes WHERE note_id = ? AND version = ?`,
+		id, *baseVersion,
+	).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return []int64{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var note Note
+	if err := json.Unmarshal([]byte(payload), &note); err != nil {
+		return nil, err
+	}
+	if note.ChildOrder == nil {
+		return []int64{}, nil
+	}
+	return note.ChildOrder, nil
 }
 
 func sameContent(a, b Note) (bool, error) {
